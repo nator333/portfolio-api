@@ -1,5 +1,7 @@
 import {
   daysSinceTrained,
+  identifySession,
+  lastDoneBySession,
   prescribeSlot,
   rankSessions,
   recommendTraining,
@@ -356,5 +358,159 @@ describe('recovery', () => {
     const upperB = [result.session!, ...result.alternatives].find((s) => s.id === 'upper-b')!;
     expect(upperB.score).toBe(0);
     expect(upperB.recovery.unrecoveredSetShare).toBe(1);
+  });
+});
+
+describe('rotation', () => {
+  // Plan v18 as it stood on 2026-12-07: four sessions, no bonus.
+  const s = (muscle: MuscleGroup, options: string[], sets = 3): PlanExercise => ({
+    order: 0,
+    options,
+    muscle,
+    sets: { min: sets, max: sets },
+    reps: { min: 10, max: 12 },
+    rpe: null,
+    notes: '',
+  });
+  const V18_ROTATION = ['upper-a', 'lower-a', 'upper-b', 'lower-b'];
+  const V18_SESSIONS: PlanSession[] = [
+    { id: 'upper-a', name: 'Upper A', notes: '', exercises: [
+      s('Chest', ['Bench Press', 'Incline Dumbbell Bench Press'], 4), s('Shoulders', ['Machine Lateral Raise'], 4),
+      s('Lats', ['Pull Up', 'Lat Pulldown']), s('Lats', ['Chest-Supported Row', 'Machine Row']),
+      s('Shoulders', ['Incline Dumbbell Lateral Raise']), s('Chest', ['Cable Fly'], 4),
+      s('Biceps', ['Incline Dumbbell Curl'], 4), s('Biceps', ['Preacher Curl']), s('Triceps', ['Overhead Cable Triceps Extension']),
+    ] },
+    { id: 'lower-a', name: 'Lower A', notes: '', exercises: [
+      s('Quads', ['Belt squat']), s('Glutes', ['Glute Drive'], 4), s('Hamstrings', ['Lying Leg Curl', 'Leg Curl'], 4),
+      s('Quads', ['Leg Extension']), s('Calves', ['Standing Calf Raise']), s('Traps', ['Cable Shrug', 'Seated Dumbbell Shrug']),
+      s('Forearms', ['Wrist Curl']),
+    ] },
+    { id: 'upper-b', name: 'Upper B', notes: '', exercises: [
+      s('Lats', ['Lever Row']), s('Shoulders', ['Machine Lateral Raise']), s('Chest', ['Dumbbell Bench Press', 'Machine Bench Press'], 4),
+      s('Chest', ['Pec Deck', 'Butterfly']), s('Lats', ['Lat Pulldown']), s('Shoulders', ['Face Pull']),
+      s('Triceps', ['Dips - Triceps Version'], 2), s('Biceps', ['Hammer Curl', 'Alternating Hammer Curl']),
+      s('Triceps', ['Triceps Pushdown', 'Triceps Pushdown - Rope Attachment']), s('Calves', ['Seated Calf Raise'], 4),
+    ] },
+    { id: 'lower-b', name: 'Lower B', notes: '', exercises: [
+      s('Quads', ['Leg Press']), s('Quads', ['Bulgarian Split Squat']), s('Glutes', ['Glute Drive'], 2),
+      s('Hamstrings', ['Seated Leg Curl', 'Leg Curl'], 4), s('Quads', ['Leg Extension']), s('Calves', ['Standing Calf Raise']),
+      s('Shoulders', ['Machine Lateral Raise', 'Cable Lateral Raise']),
+      s('Forearms', ['Seated Reverse Dumbbell Wrist Curl', 'シーテッド リバース ダンベルリストカール']),
+    ] },
+  ];
+
+  /** The log from 2026-11-15 to 2026-12-06, exercise names as logged. */
+  const DEC_LOG: TrainingDay[] = [
+    { date: '2026-11-15', muscles: ['Biceps', 'Chest', 'Triceps', 'Shoulders', 'Lats', 'Calves'],
+      exercises: ['Alternating Hammer Curl', 'Butterfly', 'Dips - Triceps Version', 'Dumbbell Bench Press', 'Face pull', 'Lat Pulldown', 'Lever Row', 'Machine lateral raise', 'Seated Calf Raise', 'Triceps Pushdown V-Bar'] },
+    { date: '2026-11-17', muscles: ['Quads', 'Glutes', 'Hamstrings', 'Calves'],
+      exercises: ['Belt squat', 'Glute Drive', 'Leg Extension', 'Lying Leg Curl', 'Standing Calf Raise'] },
+    { date: '2026-11-18', muscles: ['Chest', 'Biceps', 'Shoulders', 'Lats', 'Forearms', 'Triceps'],
+      exercises: ['Cable Crossover', 'Cable Preacher Curl', 'Incline DB Lateral raise', 'Incline Dumbbell Bench Press', 'Incline Dumbbell Curl', 'Machine lateral raise', 'Pull ups', 'Seated row', 'Standing Behind-the-Back Cable Wrist Curl', 'Standing Cable Triceps Extension'] },
+    { date: '2026-11-20', muscles: ['Quads', 'Glutes', 'Shoulders', 'Hamstrings', 'Calves', 'Forearms'],
+      exercises: ['Bulgarian split squat', 'Glute Drive', 'Leg Extension', 'Leg Press', 'Machine lateral raise', 'Seated Leg Curl', 'Standing Calf Raise', 'シーテッド リバース ダンベルリストカール'] },
+    { date: '2026-11-24', muscles: ['Chest', 'Shoulders', 'Biceps', 'Lats', 'Triceps'],
+      exercises: ['Cable Crossover', 'Cable Lateral Raise', 'Dumbbell Bench Press', 'Face pull', 'Hammer Curls', 'Incline Bench Two-Arm Dumbbell Row', 'Lat Pulldown', 'Smith Machine Bench Press', 'Standing Cable Triceps Extension', 'Triceps Pushdown - Rope Attachment'] },
+    { date: '2026-11-26', muscles: ['Chest', 'Shoulders', 'Lats', 'Biceps', 'Triceps'],
+      exercises: ['Cable Crossover', 'Cable Lateral Raise', 'Incline Bench Two-Arm Dumbbell Row', 'Incline DB Lateral raise', 'Incline Dumbbell Curl', 'Lat Pulldown', 'Smith Machine Bench Press', 'Standing Biceps Cable Curl', 'Standing Cable Triceps Extension'] },
+    { date: '2026-12-01', muscles: ['Quads', 'Glutes', 'Shoulders', 'Hamstrings', 'Calves', 'Forearms'],
+      exercises: ['Bulgarian split squat', 'Glute Drive', 'Leg Extension', 'Leg Press', 'Machine lateral raise', 'Seated Leg Curl', 'Standing Calf Raise', 'シーテッド リバース ダンベルリストカール'] },
+    { date: '2026-12-06', muscles: ['Biceps', 'Chest', 'Triceps', 'Shoulders', 'Lats', 'Calves'],
+      exercises: ['Alternating Hammer Curl', 'Butterfly', 'Dips - Triceps Version', 'Dumbbell Bench Press', 'Face pull', 'Lat Pulldown', 'Lever Row', 'Machine lateral raise', 'Seated Calf Raise', 'Triceps Pushdown - Rope Attachment'] },
+  ];
+
+  const DEC7_VOLUME = (
+    [
+      ['Biceps', 'under'], ['Lats', 'maintenance'], ['Shoulders', 'maintenance'], ['Chest', 'maintenance'],
+      ['Triceps', 'maintenance'], ['Calves', 'maintenance'], ['Quads', 'maintenance'], ['Glutes', 'maintenance'],
+      ['Hamstrings', 'maintenance'], ['Forearms', 'maintenance'], ['Traps', 'in_range'],
+    ] as [MuscleGroup, VolumeStatus][]
+  ).map(([muscle, status]) => ({ muscle, status }));
+
+  const recommendDec7 = (over: Partial<Parameters<typeof recommendTraining>[0]> = {}) =>
+    recommendTraining({
+      readiness: { status: 'ready', date: '2026-12-07', verdict: 'normal', reasons: [] },
+      volume: DEC7_VOLUME,
+      rotation: V18_ROTATION,
+      bonusSessions: [],
+      sessions: V18_SESSIONS,
+      today: '2026-12-07',
+      trainingDays: DEC_LOG,
+      ...over,
+    });
+
+  test('each logged day is matched to the session it ran, case and substitutes notwithstanding', () => {
+    expect(DEC_LOG.map((d) => identifySession(d.exercises!, V18_SESSIONS))).toEqual([
+      'upper-b', 'lower-a', 'upper-a', 'lower-b', 'upper-b', 'upper-a', 'lower-b', 'upper-b',
+    ]);
+    // Nothing on the menu, or only exercises two sessions share equally: unknown.
+    expect(identifySession(['Hotel Squat'], V18_SESSIONS)).toBeNull();
+    expect(identifySession(['Leg Extension', 'Glute Drive'], V18_SESSIONS)).toBeNull();
+  });
+
+  test('last done per session, within the lookback', () => {
+    expect(Object.fromEntries(lastDoneBySession(DEC_LOG, V18_SESSIONS, '2026-12-07'))).toEqual({
+      'upper-a': '2026-11-26',
+      'lower-a': '2026-11-17',
+      'upper-b': '2026-12-06',
+      'lower-b': '2026-12-01',
+    });
+    expect(lastDoneBySession(DEC_LOG, V18_SESSIONS, '2026-12-07', 7).has('lower-a')).toBe(false);
+  });
+
+  test('2026-12-07: Lower A is due, not a third Lower B on an extra lateral-raise slot', () => {
+    const { recoveryAware } = recommendDec7();
+    expect(recoveryAware.session?.id).toBe('lower-a');
+    expect(recoveryAware.session?.rotation).toEqual({ lastDone: '2026-11-17', daysSinceDone: 20, due: true });
+    // Lower B still scores higher; the score just no longer outvotes the rotation.
+    const lowerB = recoveryAware.alternatives.find((x) => x.id === 'lower-b')!;
+    expect(lowerB.score).toBeGreaterThan(recoveryAware.session!.score);
+    expect(recoveryAware.alternatives.map((x) => x.id)).toEqual(['lower-b', 'upper-a', 'upper-b']);
+    expect(recoveryAware.notes[0]).toBe('Rotation: Lower A is due, last done 2026-11-17 (20 days ago).');
+  });
+
+  test('recovery still comes before the rotation', () => {
+    // Upper A was done longest ago of the upper days, but upper muscles were
+    // trained yesterday: it is blocked, so the lower day is the pick.
+    const ranked = recommendDec7().recoveryAware;
+    const upperA = ranked.alternatives.find((x) => x.id === 'upper-a')!;
+    expect(upperA.recovery.recoveryBlocked).toBe(true);
+    expect(upperA.rotation.due).toBe(false);
+  });
+
+  test('without exercise names the rotation has no history and volume decides as before', () => {
+    const trainingDays = DEC_LOG.map(({ date, muscles }) => ({ date, muscles }));
+    const { recoveryAware } = recommendDec7({ trainingDays });
+    expect(recoveryAware.session?.rotation.lastDone).toBeNull();
+    expect(recoveryAware.session?.id).toBe('lower-b');
+  });
+
+  test('volume overrules the rotation only for an under-target muscle the due session does not train', () => {
+    // Shoulders under: Lower B trains them, Lower A does not, and Lower A has
+    // no under-target muscle of its own. Recovery set to zero days so the 12/6
+    // shoulder work does not hide the gap.
+    const volume = DEC7_VOLUME.map((r) => (r.muscle === 'Shoulders' ? { ...r, status: 'under' as VolumeStatus } : r));
+    const recovery = { defaultDays: 2, byMuscle: { Shoulders: 0 } };
+    const { recoveryAware } = recommendDec7({ volume, recovery });
+    expect(recoveryAware.session?.id).toBe('lower-b');
+    expect(recoveryAware.alternatives[0]).toMatchObject({ id: 'lower-a', rotation: { due: true } });
+    expect(recoveryAware.notes[1]).toMatch(/Lower B .* is ranked ahead of it: it trains Shoulders, under its weekly target, which Lower A does not train\./);
+
+    // If Lower A has its own under-target muscle Lower B lacks, the gaps cancel.
+    const both = volume.map((r) => (r.muscle === 'Traps' ? { ...r, status: 'under' as VolumeStatus } : r));
+    expect(recommendDec7({ volume: both, recovery }).recoveryAware.session?.id).toBe('lower-a');
+  });
+
+  test('a bonus session is never due by rotation, however long since it was done', () => {
+    const ranked = rankSessions(
+      V18_SESSIONS,
+      new Map(DEC7_VOLUME.map((r) => [r.muscle, r.status])),
+      ['upper-a', 'lower-a', 'upper-b'],
+      ['lower-b'],
+      undefined,
+      { lastDone: new Map([['upper-a', '2026-12-01'], ['lower-a', '2026-12-03'], ['upper-b', '2026-12-05']]), today: '2026-12-07' },
+    );
+    expect(ranked[0].id).toBe('upper-a');
+    expect(ranked.at(-1)!.id).toBe('lower-b');
   });
 });

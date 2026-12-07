@@ -40,6 +40,17 @@ import type { ToolError } from './tool-error';
  * 2026-10-21, the day after Upper B. A behind muscle only argues for a session
  * once it has had its minimum days off (see RecoveryConfig).
  *
+ * The rotation is why `recoveryAware` also needs exercise names. The plan's
+ * `rotation` is its own answer to "what next" — Upper A → Lower A → Upper B →
+ * Lower B — and a score that counts behind muscles cannot stand in for it: on
+ * 2026-12-07 Lower B outscored Lower A 6 to 5 only because Lower B carries a
+ * lateral-raise slot, and it was picked for the third lower day running while
+ * Lower A had not been done since 2026-11-17. Each logged day is matched to
+ * the session it ran (identifySession), and among the sessions recovery
+ * allows, the one done least recently comes first. Volume can still overrule
+ * the rotation, but only with a real gap: a recovered muscle *under* its
+ * target that the due session does not train at all.
+ *
  * Free of AWS SDK imports, like the modules it joins.
  */
 
@@ -96,6 +107,14 @@ export const RECOVERY_LOOKBACK_DAYS = 14;
 export const RECOVERY_BLOCK_SHARE = 0.5;
 
 /**
+ * How far back the log is read for when each session was last run. Longer
+ * than RECOVERY_LOOKBACK_DAYS: a four-session rotation interrupted by travel
+ * can leave a session undone for three weeks, and that is exactly the session
+ * that is due. Within get_workout_sets' 31-day span, so one read covers both.
+ */
+export const ROTATION_LOOKBACK_DAYS = 28;
+
+/**
  * - `top`: push day — the top of the prescribed set range, prescribed RPE.
  * - `as_planned`: the prescription unchanged.
  * - `reduced`: fewer sets and/or a lower RPE ceiling than prescribed.
@@ -115,6 +134,19 @@ export interface SessionRecovery {
   readonly recoveryBlocked: boolean;
 }
 
+/** Where a session stands in the plan's rotation, from the log. */
+export interface SessionRotation {
+  /** The last logged day identified as this session; null when none in ROTATION_LOOKBACK_DAYS. */
+  readonly lastDone: string | null;
+  /** Whole days since `lastDone`; null when it is null. */
+  readonly daysSinceDone: number | null;
+  /**
+   * True for the session the rotation puts first today: the rotation session
+   * done least recently among those recovery does not block.
+   */
+  readonly due: boolean;
+}
+
 export interface SessionScore {
   readonly id: string;
   readonly name: string;
@@ -124,6 +156,7 @@ export interface SessionScore {
   readonly behind: readonly { muscle: MuscleGroup; status: VolumeStatus }[];
   readonly bonus: boolean;
   readonly recovery: SessionRecovery;
+  readonly rotation: SessionRotation;
 }
 
 export interface SlotPrescription {
@@ -151,8 +184,8 @@ export interface ReadinessSummary {
   readonly error?: ToolError;
 }
 
-/** A session as the volume-only ranking scores it: no recovery. */
-export type VolumeSessionScore = Omit<SessionScore, 'recovery'>;
+/** A session as the volume-only ranking scores it: no recovery, no rotation. */
+export type VolumeSessionScore = Omit<SessionScore, 'recovery' | 'rotation'>;
 
 /** One ranking's answer: which session, the fallbacks, and how hard to run it. */
 export interface RankedRecommendation<S extends VolumeSessionScore> {
@@ -180,9 +213,10 @@ export interface TrainingRecommendation {
    */
   readonly volumeOnly: RankedRecommendation<VolumeSessionScore>;
   /**
-   * Ranked with days since each muscle was trained factored in: a behind
-   * muscle earns credit only once recovered, and a session mostly on
-   * unrecovered muscles ranks last. `restSuggested` is true on an easy day
+   * Ranked by the plan's rotation within what recovery allows: a session
+   * mostly on unrecovered muscles ranks last, and among the rest the rotation
+   * session done least recently comes first, unless another trains a recovered
+   * muscle under its target that it does not (see rankSessions). `restSuggested` is true on an easy day
    * when nothing is both behind and recovered, and, whatever the verdict,
    * when every session is recovery-blocked.
    */
@@ -207,6 +241,11 @@ export interface TrainingDay {
   /** YYYY-MM-DD, the owner's local date the sets were logged on. */
   readonly date: string;
   readonly muscles: readonly string[];
+  /**
+   * The exercise names logged that day, used to tell which session it was.
+   * Omitted, the day still counts for recovery but not for the rotation.
+   */
+  readonly exercises?: readonly string[];
 }
 
 /** Whole calendar days from `from` to `to`, both YYYY-MM-DD. */
@@ -238,6 +277,75 @@ export function daysSinceTrained(
   return since;
 }
 
+const normalizeExercise = (name: string): string => name.trim().toLowerCase().replace(/\s+/g, ' ');
+
+/**
+ * Which of the plan's sessions a logged day ran, or null when nothing it logged
+ * is on the menu or two sessions match equally.
+ *
+ * Each logged exercise that a slot names (case and spacing ignored: the log
+ * has "Machine lateral raise" for the menu's "Machine Lateral Raise") votes
+ * for the sessions holding it, split between them: Leg Press, only in Lower B,
+ * is a whole vote for Lower B; Leg Extension, in both lower sessions, half a
+ * vote each. Exercises the menu does not name (hotel substitutes) do not vote.
+ */
+export function identifySession(exercises: readonly string[], sessions: readonly PlanSession[]): string | null {
+  const logged = exercises.filter((name): name is string => typeof name === 'string' && name.trim() !== '');
+  const holders = new Map<string, Set<string>>();
+  for (const session of sessions) {
+    for (const slot of session.exercises) {
+      for (const option of slot.options) {
+        const key = normalizeExercise(option);
+        if (!holders.has(key)) holders.set(key, new Set());
+        holders.get(key)!.add(session.id);
+      }
+    }
+  }
+  const votes = new Map<string, number>();
+  for (const name of new Set(logged.map(normalizeExercise))) {
+    const ids = holders.get(name);
+    if (!ids) continue;
+    for (const id of ids) votes.set(id, (votes.get(id) ?? 0) + 1 / ids.size);
+  }
+  const ranked = [...votes.entries()].sort((a, b) => b[1] - a[1]);
+  if (ranked.length === 0) return null;
+  if (ranked.length > 1 && Math.abs(ranked[0][1] - ranked[1][1]) < 1e-9) return null;
+  return ranked[0][0];
+}
+
+/**
+ * The most recent day each session was run, as of `today`, from the days
+ * identifySession can place. Days after `today` or more than `lookbackDays`
+ * before it are ignored; a session absent from the result was not identified
+ * in that span.
+ */
+export function lastDoneBySession(
+  trainingDays: readonly TrainingDay[],
+  sessions: readonly PlanSession[],
+  today: string,
+  lookbackDays: number = ROTATION_LOOKBACK_DAYS,
+): Map<string, string> {
+  const last = new Map<string, string>();
+  for (const day of trainingDays) {
+    const days = daysBetween(day.date, today);
+    if (!(days >= 0 && days <= lookbackDays) || !day.exercises) continue;
+    const id = identifySession(day.exercises, sessions);
+    if (id === null) continue;
+    const known = last.get(id);
+    if (known === undefined || day.date > known) last.set(id, day.date);
+  }
+  return last;
+}
+
+/** What rankSessions needs to follow the rotation; omitted, no session has been done. */
+export interface RotationContext {
+  /** Session id to the YYYY-MM-DD it was last run (see lastDoneBySession). */
+  readonly lastDone: ReadonlyMap<string, string>;
+  readonly today: string;
+}
+
+const NO_ROTATION_HISTORY: RotationContext = { lastDone: new Map(), today: '1970-01-01' };
+
 export const recoveryDaysFor = (muscle: MuscleGroup, config: RecoveryConfig): number =>
   config.byMuscle[muscle] ?? config.defaultDays;
 
@@ -250,20 +358,30 @@ export interface RecoveryContext {
 const NO_HISTORY: RecoveryContext = { daysSince: new Map(), config: DEFAULT_RECOVERY };
 
 /**
- * Ranks every session the plan names by how many of the muscles it trains are
- * below their weekly target *and* recovered. Each muscle counts once per
- * session however many slots hit it: two chest slots do not make a session
- * twice as much "the chest day" for this purpose.
+ * Ranks every session the plan names: recovery first, then the plan's
+ * rotation, then volume. The score is how many of the muscles a session
+ * trains are below their weekly target *and* recovered; each muscle counts
+ * once per session however many slots hit it.
  *
  * In order:
  *   1. recovery-blocked sessions after all others — more than half of their
  *      planned sets would land on muscles still recovering;
- *   2. score, highest first;
- *   3. the more rested session: higher average days since last trained,
+ *   2. the rotation: rotation sessions done least recently first (one not
+ *      identified in ROTATION_LOOKBACK_DAYS counts as most overdue), bonus
+ *      sessions after them;
+ *   3. score, highest first;
+ *   4. the more rested session: higher average days since last trained,
  *      weighted by planned sets (a muscle untrained in the lookback counts as
  *      one day past it);
- *   4. rotation order, then bonus sessions, so the plan's own sequence breaks
- *      what is left rather than array position.
+ *   5. rotation order, then bonus sessions.
+ *
+ * The score does not compete with the rotation directly: it counts muscles,
+ * so a session with one more slot outscores its sibling whatever was done
+ * last. Volume overrules the rotation only where the due session (the first
+ * after steps 1-5) leaves a real gap: a session that is not blocked and
+ * trains a recovered muscle *under* its target that the due session does not
+ * train at all is moved ahead of it — unless the due session likewise trains
+ * one the other does not, when the gaps cancel and the rotation stands.
  */
 export function rankSessions(
   sessions: readonly PlanSession[],
@@ -271,6 +389,7 @@ export function rankSessions(
   rotation: readonly string[],
   bonusSessions: readonly string[],
   recovery: RecoveryContext = NO_HISTORY,
+  history: RotationContext = NO_ROTATION_HISTORY,
 ): SessionScore[] {
   const order = [...rotation, ...bonusSessions.filter((id) => !rotation.includes(id))];
   const rank = (id: string) => {
@@ -282,7 +401,14 @@ export function rankSessions(
     return days === undefined || days >= recoveryDaysFor(muscle, recovery.config);
   };
 
-  return sessions
+  /** Higher is more overdue; bonus and unknown sessions are never due by rotation. */
+  const overdue = (id: string): number => {
+    if (!rotation.includes(id)) return -1;
+    const date = history.lastDone.get(id);
+    return date === undefined ? Number.POSITIVE_INFINITY : daysBetween(date, history.today);
+  };
+
+  const base = sessions
     .map((session) => {
       const muscles = [...new Set(session.exercises.map((e) => e.muscle))];
       const behind = muscles
@@ -301,6 +427,7 @@ export function rankSessions(
         restedSetDays += slot.sets.max * (recovery.daysSince.get(slot.muscle) ?? RECOVERY_LOOKBACK_DAYS + 1);
       }
       const unrecoveredSetShare = plannedSets > 0 ? unrecoveredSets / plannedSets : 0;
+      const lastDone = history.lastDone.get(session.id) ?? null;
 
       return {
         id: session.id,
@@ -315,18 +442,53 @@ export function rankSessions(
           unrecoveredSetShare: Math.round(unrecoveredSetShare * 100) / 100,
           recoveryBlocked: unrecoveredSetShare > RECOVERY_BLOCK_SHARE,
         },
+        rotation: {
+          lastDone,
+          daysSinceDone: lastDone === null ? null : daysBetween(lastDone, history.today),
+          due: false,
+        },
+        muscles,
         rested: plannedSets > 0 ? restedSetDays / plannedSets : 0,
+        overdue: overdue(session.id),
       };
     })
     .sort(
       (a, b) =>
         Number(a.recovery.recoveryBlocked) - Number(b.recovery.recoveryBlocked) ||
+        compareOverdue(b.overdue, a.overdue) ||
         b.score - a.score ||
         b.rested - a.rested ||
         rank(a.id) - rank(b.id),
-    )
-    .map(({ rested: _rested, ...score }) => score);
+    );
+
+  const [first] = base;
+  const due = first && !first.recovery.recoveryBlocked && rotation.includes(first.id) ? first : undefined;
+  /** Recovered muscles under target that `a` trains and `b` does not. */
+  const underOnlyIn = (a: (typeof base)[number], b: (typeof base)[number]): MuscleGroup[] =>
+    a.behind
+      .filter((m) => m.status === 'under' && recovered(m.muscle) && !b.muscles.includes(m.muscle))
+      .map((m) => m.muscle);
+  // One-sided: if the due session has an under muscle of its own that the
+  // other lacks, the two gaps cancel and the rotation stands.
+  const promoted = due
+    ? base.filter(
+        (s) =>
+          s !== due &&
+          !s.recovery.recoveryBlocked &&
+          underOnlyIn(s, due).length > 0 &&
+          underOnlyIn(due, s).length === 0,
+      )
+    : [];
+  const ordered = [...promoted, ...base.filter((s) => !promoted.includes(s))];
+
+  return ordered.map(({ rested: _rested, overdue: _overdue, muscles: _muscles, ...score }) => ({
+    ...score,
+    rotation: { ...score.rotation, due: score.id === due?.id },
+  }));
 }
+
+/** Compares two overdue values where both may be Infinity (never seen). */
+const compareOverdue = (a: number, b: number): number => (a === b ? 0 : a > b ? 1 : -1);
 
 /**
  * The volume-only ranking, which ignores recovery: each session scored by the status
@@ -367,6 +529,8 @@ export function rankSessionsByVolume(
     .sort((a, b) => b.score - a.score || rank(a.id) - rank(b.id));
 }
 
+const dayWord = (n: number) => (n === 1 ? '1 day ago' : n === 0 ? 'today' : `${n} days ago`);
+
 /**
  * One note per session the recovery rules moved down: compared with the same
  * ranking made with every muscle treated as rested, any session now further
@@ -382,8 +546,6 @@ function recoveryNotes(
     const suffix = n % 10 === 1 && n % 100 !== 11 ? 'st' : n % 10 === 2 && n % 100 !== 12 ? 'nd' : n % 10 === 3 && n % 100 !== 13 ? 'rd' : 'th';
     return `${n}${suffix}`;
   };
-  const dayWord = (n: number) => (n === 1 ? '1 day ago' : n === 0 ? 'today' : `${n} days ago`);
-
   return ranked.flatMap((session, now) => {
     const before = ignoringRecovery.findIndex((s) => s.id === session.id);
     if (now <= before) return [];
@@ -398,10 +560,39 @@ function recoveryNotes(
       ? `recovery-blocked: ${Math.round(session.recovery.unrecoveredSetShare * 100)}% of its planned sets would hit muscles still recovering`
       : unrecovered.length > 0
         ? 'behind muscles that have not recovered do not count toward its score'
-        : 'it lost a tie to a more rested session';
+        : 'muscles still recovering changed which session the rotation or volume puts first';
     const detail = unrecovered.length > 0 ? ` Not yet recovered: ${unrecovered.join(', ')}.` : '';
     return [`${session.name} moved down from ${ordinal(before + 1)} to ${ordinal(now + 1)} for recovery (${why}).${detail}`];
   });
+}
+
+/**
+ * What the rotation said, and where volume overruled it: one note naming the
+ * due session and when it, and the session ranked ahead of it if any, was
+ * last done.
+ */
+function rotationNotes(ranked: readonly SessionScore[], config: RecoveryConfig): string[] {
+  const due = ranked.find((s) => s.rotation.due);
+  if (!due) return [];
+  const when = (s: SessionScore) =>
+    s.rotation.lastDone === null
+      ? `not done in the last ${ROTATION_LOOKBACK_DAYS} days`
+      : `last done ${s.rotation.lastDone} (${dayWord(s.rotation.daysSinceDone!)})`;
+  const notes = [`Rotation: ${due.name} is due, ${when(due)}.`];
+  const best = ranked[0];
+  if (best.id !== due.id) {
+    const gap = best.behind
+      .filter((m) => {
+        const days = best.recovery.daysSinceByMuscle[m.muscle];
+        const rested = days === null || days === undefined || days >= recoveryDaysFor(m.muscle, config);
+        return m.status === 'under' && rested && !(m.muscle in due.recovery.daysSinceByMuscle);
+      })
+      .map((m) => m.muscle);
+    notes.push(
+      `${best.name} (${when(best)}) is ranked ahead of it: it trains ${gap.join(', ')}, under its weekly target, which ${due.name} does not train.`,
+    );
+  }
+  return notes;
 }
 
 /** One slot, adjusted for the day's verdict and its own muscle's status. */
@@ -519,18 +710,25 @@ function recommendWithRecovery(
 ): RankedRecommendation<SessionScore> {
   const config = input.recovery ?? DEFAULT_RECOVERY;
   const daysSince = daysSinceTrained(input.trainingDays, input.today);
-  const ranked = rankSessions(input.sessions, statusOf, input.rotation, input.bonusSessions, { daysSince, config });
+  const history: RotationContext = {
+    lastDone: lastDoneBySession(input.trainingDays, input.sessions, input.today),
+    today: input.today,
+  };
+  const ranked = rankSessions(input.sessions, statusOf, input.rotation, input.bonusSessions, { daysSince, config }, history);
   const [best, ...alternatives] = ranked;
   if (!best) {
     return { session: null, alternatives: [], prescription: null, restSuggested: false, notes: [] };
   }
 
-  const notes = recoveryNotes(
-    ranked,
-    rankSessions(input.sessions, statusOf, input.rotation, input.bonusSessions),
-    daysSince,
-    config,
-  );
+  const notes = [
+    ...rotationNotes(ranked, config),
+    ...recoveryNotes(
+      ranked,
+      rankSessions(input.sessions, statusOf, input.rotation, input.bonusSessions, NO_HISTORY, history),
+      daysSince,
+      config,
+    ),
+  ];
   const allBlocked = ranked.every((s) => s.recovery.recoveryBlocked);
   const easyAndNothingBehind = verdict === 'easy' && best.score <= 0;
   if (allBlocked) {

@@ -8,7 +8,7 @@ import type { MuscleVolumeRow } from './muscle-volume-status';
 import type { PlanSession } from './workout-plan-schema';
 import { addDays, isValidTimeZone, localDate } from './readiness';
 import {
-  RECOVERY_LOOKBACK_DAYS,
+  ROTATION_LOOKBACK_DAYS,
   recommendTraining,
   type ReadinessSummary,
   type TrainingDay,
@@ -64,7 +64,8 @@ export const handler = async (
   const [plan, volume, sets, readiness] = await Promise.all([
     getWorkoutPlan(proxyEvent({ planId })),
     getMuscleVolumeStatus(proxyEvent({ planId })),
-    getWorkoutSets(proxyEvent({ from: addDays(today, -RECOVERY_LOOKBACK_DAYS), to: today })),
+    // The rotation's lookback, which covers recovery's: one read for both.
+    getWorkoutSets(proxyEvent({ from: addDays(today, -ROTATION_LOOKBACK_DAYS), to: today })),
     // A readiness failure must not take the session choice down with it.
     getReadiness(proxyEvent({})).catch(
       (error: unknown): APIGatewayProxyResult => {
@@ -93,10 +94,11 @@ export const handler = async (
     sessions: PlanSession[];
   };
   const volumeBody = JSON.parse(volume.body) as { window: unknown; muscles: MuscleVolumeRow[] };
-  const setsBody = JSON.parse(sets.body) as { days: { date: string; sets: { muscle: string }[] }[] };
+  const setsBody = JSON.parse(sets.body) as { days: { date: string; sets: { muscle: string; exercise: string }[] }[] };
   const trainingDays: TrainingDay[] = setsBody.days.map((day) => ({
     date: day.date,
     muscles: [...new Set(day.sets.map((set) => set.muscle))],
+    exercises: [...new Set(day.sets.map((set) => set.exercise).filter(Boolean))],
   }));
   const readinessBody = JSON.parse(readiness.body || '{}') as {
     status?: ReadinessSummary['status'];
