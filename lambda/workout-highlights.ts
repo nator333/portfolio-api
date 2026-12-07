@@ -1,6 +1,11 @@
 import type { MuscleGroup } from './workout-muscles';
 import { windowBounds, type VolumeStatus } from './muscle-volume-status';
-import { rankSessionsByVolume } from './training-recommendation';
+import {
+  DEFAULT_RECOVERY,
+  recommendTraining,
+  recoveryDaysFor,
+  type TrainingDay,
+} from './training-recommendation';
 import {
   estimate1rm,
   isoWeek,
@@ -71,7 +76,16 @@ export interface Highlights {
     readonly rows: readonly TargetProgress[];
   } | null;
   /** The plan session that trains the most of what is behind; null when nothing is. */
-  readonly nextSession: { readonly name: string; readonly focus: readonly string[] } | null;
+  readonly nextSession: {
+    readonly name: string;
+    /** What it trains that is both behind and recovered; may be empty. */
+    readonly focus: readonly string[];
+    /**
+     * Every session would land mostly on muscles still recovering: rest first.
+     * `name` is then the least-bad session, for training anyway.
+     */
+    readonly rest: boolean;
+  } | null;
 }
 
 export interface TargetProgress {
@@ -90,6 +104,12 @@ export interface HighlightInput {
   readonly firstImport: boolean;
   readonly targets: ReportTargets | null;
   readonly asOf: Date;
+  /**
+   * The owner's local date, YYYY-MM-DD: what "today" means for recovery and the
+   * streak. An import late in the evening is still that evening's day, not
+   * tomorrow's in UTC — the same "today" the training-recommendation tool uses.
+   */
+  readonly today: string;
 }
 
 const isoDate = (d: Date): string => d.toISOString().slice(0, 10);
@@ -101,7 +121,7 @@ const addDays = (date: string, n: number): string => {
 const round1 = (n: number): number => Math.round(n * 10) / 10;
 
 export function computeHighlights(input: HighlightInput): Highlights {
-  const { summaries, firstImport, newDays, asOf } = input;
+  const { summaries, firstImport, newDays, asOf, today } = input;
   const { meta } = summaries;
 
   const priorDays = meta.workoutDays - newDays.length;
@@ -113,7 +133,7 @@ export function computeHighlights(input: HighlightInput): Highlights {
     newSessions: firstImport ? null : newDays.length,
     newBests: firstImport ? [] : newBests(input),
     milestone,
-    streak: streak(summaries, asOf),
+    streak: streak(summaries, today),
     thisWeek: thisWeek(summaries, asOf),
     ...targetHighlights(input),
   };
@@ -151,9 +171,8 @@ function newBests({ summaries, sets, newDays }: HighlightInput): NewBest[] {
     }));
 }
 
-function streak(summaries: WorkoutSummaries, asOf: Date): Highlights['streak'] {
+function streak(summaries: WorkoutSummaries, today: string): Highlights['streak'] {
   const weeks = summaries.meta.frequency.currentStreakWeeks;
-  const today = isoDate(asOf);
   const lastWeek = isoWeek(summaries.meta.lastDate);
   const state: StreakState =
     lastWeek === isoWeek(today)
@@ -195,11 +214,8 @@ function thisWeek(summaries: WorkoutSummaries, asOf: Date): Highlights['thisWeek
   };
 }
 
-function targetHighlights({
-  summaries,
-  targets,
-  asOf,
-}: HighlightInput): Pick<Highlights, 'targets' | 'nextSession'> {
+function targetHighlights(input: HighlightInput): Pick<Highlights, 'targets' | 'nextSession'> {
+  const { summaries, targets, asOf } = input;
   if (!targets) return { targets: null, nextSession: null };
 
   const days = summaries.days.map((d) => ({ date: d.sk, muscles: d.muscles }));
@@ -210,19 +226,7 @@ function targetHighlights({
     .map((r) => ({ name: rowName(r), sets: Math.ceil(r.target.min - r.countedSets) }))
     .sort((a, b) => b.sets - a.sets);
 
-  let nextSession: Highlights['nextSession'] = null;
-  if (targets.menu && toGo.length) {
-    const statusOf = new Map<MuscleGroup, VolumeStatus>(week.muscles.map((r) => [r.muscle, r.status]));
-    const [best] = rankSessionsByVolume(
-      targets.menu.sessions,
-      statusOf,
-      targets.menu.rotation,
-      targets.menu.bonusSessions,
-    );
-    if (best && best.behind.length) {
-      nextSession = { name: best.name, focus: best.behind.map((b) => b.muscle) };
-    }
-  }
+  const nextSession = targets.menu && toGo.length ? pickNextSession(input, targets.menu, week.muscles) : null;
 
   return {
     targets: {
@@ -232,6 +236,49 @@ function targetHighlights({
       rows: rows.map((r) => ({ name: rowName(r), sets: r.countedSets, min: r.target.min, max: r.target.max })),
     },
     nextSession,
+  };
+}
+
+/**
+ * The session to run next, ranked the way the training-recommendation tool's
+ * `recoveryAware` answer ranks it — the same function, so the email and the
+ * tool cannot disagree.
+ *
+ * Ranking on volume alone picked Upper B straight after an upper day: every
+ * muscle was behind, and an upper session simply trains more distinct muscles
+ * than a lower one. Recovery is what makes "next" mean next. Readiness (sleep,
+ * HRV) is deliberately left out: it decides how hard, not which session, and
+ * this Lambda has no access to it.
+ */
+function pickNextSession(
+  { summaries, today }: HighlightInput,
+  menu: NonNullable<ReportTargets['menu']>,
+  volume: readonly { muscle: MuscleGroup; status: VolumeStatus }[],
+): Highlights['nextSession'] {
+  const trainingDays: TrainingDay[] = summaries.days.map((d) => ({
+    date: d.sk,
+    muscles: Object.keys(d.muscles).filter((m) => (d.muscles[m as MuscleGroup] ?? 0) > 0),
+  }));
+  const { recoveryAware } = recommendTraining({
+    readiness: { status: 'unavailable', date: null, verdict: null, reasons: [] },
+    volume,
+    rotation: menu.rotation,
+    bonusSessions: menu.bonusSessions,
+    sessions: menu.sessions,
+    today,
+    trainingDays,
+  });
+  const best = recoveryAware.session;
+  if (!best) return null;
+
+  const recovered = (muscle: MuscleGroup): boolean => {
+    const days = best.recovery.daysSinceByMuscle[muscle];
+    return days === null || days === undefined || days >= recoveryDaysFor(muscle, DEFAULT_RECOVERY);
+  };
+  return {
+    name: best.name,
+    focus: best.behind.filter((b) => recovered(b.muscle)).map((b) => b.muscle),
+    rest: recoveryAware.restSuggested,
   };
 }
 
@@ -300,11 +347,18 @@ export function highlightLines(h: Highlights): string[] {
     }
   }
 
-  if (h.nextSession) {
-    lines.push(`➡️ Next session: ${h.nextSession.name} (${h.nextSession.focus.join(', ')})`);
-  }
+  if (h.nextSession) lines.push(nextSessionLine(h.nextSession));
 
   return lines;
+}
+
+/** The next step as one line, shared by the text and HTML emails. */
+export function nextSessionLine(next: NonNullable<Highlights['nextSession']>): string {
+  if (next.rest) {
+    return `😴 Rest day next — everything is still recovering. Training anyway? ${next.name}.`;
+  }
+  const focus = next.focus.length ? ` (${next.focus.join(', ')})` : '';
+  return `➡️ Next session: ${next.name}${focus}`;
 }
 
 /** The subject: the single best thing first, then the streak, then what is left. */

@@ -171,3 +171,10 @@ test('ingest Lambda may invoke Bedrock for the report\'s coach note', () => {
   expect(JSON.stringify(invoke.Resource)).not.toContain('"*"');
   expect(JSON.stringify(invoke.Resource)).toContain('anthropic');
 });
+
+test('ingest Lambda knows the owner\'s time zone, for "today" in recovery', () => {
+  synthStack()
+    .hasResourceProperties('AWS::Lambda::Function', {
+      Environment: { Variables: Match.objectLike({ HEALTH_TIME_ZONE: 'America/Toronto' }) },
+    });
+});

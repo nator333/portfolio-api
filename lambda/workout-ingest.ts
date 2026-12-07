@@ -32,6 +32,7 @@ import {
 } from './workout-highlights';
 import { writeCoachNote } from './workout-coach-note';
 import { messageHtml, reportHtml } from './workout-report-html';
+import { isValidTimeZone, localDate } from './readiness';
 
 /**
  * Ingests a workout-history CSV emailed to the configured workout address.
@@ -66,6 +67,8 @@ interface Config {
   /** Both set, or the coach note is skipped and the code-written opener used. */
   bedrockRegion?: string;
   coachModelId?: string;
+  /** The owner's zone, for "today" in recovery and the streak; UTC if unset. */
+  timeZone: string;
 }
 
 let bedrock: AnthropicBedrock | undefined;
@@ -89,6 +92,10 @@ function loadConfig(): Config {
     mailFrom,
     bedrockRegion: process.env.BEDROCK_REGION || undefined,
     coachModelId: process.env.COACH_MODEL_ID || undefined,
+    timeZone:
+      process.env.HEALTH_TIME_ZONE && isValidTimeZone(process.env.HEALTH_TIME_ZONE)
+        ? process.env.HEALTH_TIME_ZONE
+        : 'UTC',
   };
 }
 
@@ -172,6 +179,7 @@ async function processObject(bucket: string, key: string, config: Config): Promi
     firstImport: priorTotalSets === null,
     targets,
     asOf,
+    today: localDate(asOf, config.timeZone),
   });
   const opener = (await coachNote(config, highlights)) ?? fallbackOpener(highlights);
   await sendReport(config, buildReport({

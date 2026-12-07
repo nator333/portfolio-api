@@ -136,13 +136,21 @@ function targets(h: Highlights): string {
 }
 
 function nextSession(h: Highlights): string {
-  if (!h.nextSession) return '';
+  const next = h.nextSession;
+  if (!next) return '';
+  const label = next.rest ? '😴 Rest day next' : '➡️ Next session';
+  const title = next.rest ? 'Let it recover' : next.name;
+  const detail = next.rest
+    ? `Everything is still recovering. Training anyway? ${next.name}.`
+    : next.focus.length
+      ? `Focus: ${next.focus.join(', ')}`
+      : '';
   return `<tr><td style="padding:0 0 16px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${COLOR.accentSoft};border-radius:12px">
 <tr><td style="padding:18px 22px">
-<div style="font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:${COLOR.accent}">➡️ Next session</div>
-<div style="font-size:20px;font-weight:700;color:${COLOR.text};margin:4px 0 2px">${escapeHtml(h.nextSession.name)}</div>
-<div style="font-size:14px;color:${COLOR.text}">Focus: ${escapeHtml(h.nextSession.focus.join(', '))}</div>
+<div style="font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:${COLOR.accent}">${label}</div>
+<div style="font-size:20px;font-weight:700;color:${COLOR.text};margin:4px 0 2px">${escapeHtml(title)}</div>
+${detail ? `<div style="font-size:14px;color:${COLOR.text}">${escapeHtml(detail)}</div>` : ''}
 </td></tr></table></td></tr>`;
 }
 
