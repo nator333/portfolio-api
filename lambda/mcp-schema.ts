@@ -204,8 +204,10 @@ export const TOOL_SPECS: readonly McpToolSpec[] = [
     title: 'Get today\'s training recommendation',
     description:
       'What to train today and how hard, answered two ways side by side. `volumeOnly` ranks plan ' +
-      'sessions by muscles behind on volume; `recoveryAware` also requires those muscles to have ' +
-      'recovered since last trained (its sessions carry `recovery`; `recoveryBlocked` ones rank last). ' +
+      'sessions by muscles behind on volume; `recoveryAware` follows the plan\'s rotation within what ' +
+      'recovery allows: `recoveryBlocked` sessions rank last, then the rotation session done least ' +
+      'recently (`rotation.due`), which volume overrules only for an under-target muscle it does not ' +
+      'train (its sessions carry `recovery` and `rotation`). ' +
       'Each has `session`, `alternatives`, `prescription` (each slot restated for today\'s readiness, ' +
       'never more than the plan; null when readiness has no verdict, do not fill it in), ' +
       '`restSuggested` and `notes`. Top-level `notes` say when the two picks differ. Admin only.',

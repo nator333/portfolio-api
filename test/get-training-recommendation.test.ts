@@ -98,7 +98,7 @@ test('recent sets are read for the lookback ending today in the owner\'s zone, a
     mockSets.mockResolvedValue(reply(200, { days: [{ date: '2026-10-20', sets: [{ muscle: 'Quads' }, { muscle: 'Quads' }] }] }));
 
     const body = JSON.parse((await handler(event())).body);
-    expect(mockSets.mock.calls[0][0].queryStringParameters).toEqual({ from: '2026-10-06', to: '2026-10-20' });
+    expect(mockSets.mock.calls[0][0].queryStringParameters).toEqual({ from: '2026-09-22', to: '2026-10-20' });
     const lowerA = [body.recoveryAware.session, ...body.recoveryAware.alternatives].find((s: { id: string }) => s.id === 'lower-a');
     expect(lowerA.recovery.daysSinceByMuscle.Quads).toBe(0);
     expect(lowerA.score).toBe(0);

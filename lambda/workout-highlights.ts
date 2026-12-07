@@ -251,13 +251,21 @@ function targetHighlights(input: HighlightInput): Pick<Highlights, 'targets' | '
  * this Lambda has no access to it.
  */
 function pickNextSession(
-  { summaries, today }: HighlightInput,
+  { summaries, sets, today }: HighlightInput,
   menu: NonNullable<ReportTargets['menu']>,
   volume: readonly { muscle: MuscleGroup; status: VolumeStatus }[],
 ): Highlights['nextSession'] {
+  // Exercise names let the ranking tell which session each day ran, so the
+  // plan's rotation decides between sessions recovery leaves open.
+  const exercisesOn = new Map<string, Set<string>>();
+  for (const set of sets) {
+    if (!exercisesOn.has(set.date)) exercisesOn.set(set.date, new Set());
+    exercisesOn.get(set.date)!.add(set.exercise);
+  }
   const trainingDays: TrainingDay[] = summaries.days.map((d) => ({
     date: d.sk,
     muscles: Object.keys(d.muscles).filter((m) => (d.muscles[m as MuscleGroup] ?? 0) > 0),
+    exercises: [...(exercisesOn.get(d.sk) ?? [])],
   }));
   const { recoveryAware } = recommendTraining({
     readiness: { status: 'unavailable', date: null, verdict: null, reasons: [] },
