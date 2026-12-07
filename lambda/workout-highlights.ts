@@ -67,9 +67,19 @@ export interface Highlights {
     readonly toGo: readonly { readonly name: string; readonly sets: number }[];
     readonly met: number;
     readonly total: number;
+    /** Every target this week, in plan order — what the HTML email draws as progress bars. */
+    readonly rows: readonly TargetProgress[];
   } | null;
   /** The plan session that trains the most of what is behind; null when nothing is. */
   readonly nextSession: { readonly name: string; readonly focus: readonly string[] } | null;
+}
+
+export interface TargetProgress {
+  readonly name: string;
+  /** Sets counted toward the target in the last seven days (combined, for a shared target). */
+  readonly sets: number;
+  readonly min: number;
+  readonly max: number;
 }
 
 export interface HighlightInput {
@@ -215,7 +225,12 @@ function targetHighlights({
   }
 
   return {
-    targets: { toGo, met: rows.length - toGo.length, total: rows.length },
+    targets: {
+      toGo,
+      met: rows.length - toGo.length,
+      total: rows.length,
+      rows: rows.map((r) => ({ name: rowName(r), sets: r.countedSets, min: r.target.min, max: r.target.max })),
+    },
     nextSession,
   };
 }
@@ -241,6 +256,13 @@ export function fallbackOpener(h: Highlights): string {
   return 'Your log is up to date. Here is where you stand.';
 }
 
+/** The streak as one sentence, shared by the text and HTML emails. */
+export function streakMessage({ weeks, state }: Highlights['streak']): string {
+  if (state === 'lapsed') return 'one session this week starts a new one.';
+  if (state === 'secured') return `${plural(weeks, 'week')} in a row — this week is already in the bag.`;
+  return `${plural(weeks, 'week')} in a row — one session by Sunday makes it ${weeks + 1}.`;
+}
+
 /** The highlight block, one short paragraph per item worth saying. */
 export function highlightLines(h: Highlights): string[] {
   const lines: string[] = [];
@@ -256,16 +278,7 @@ export function highlightLines(h: Highlights): string[] {
 
   if (h.milestone) lines.push(`🎉 Milestone: workout #${h.milestone} logged.`);
 
-  const { weeks, state } = h.streak;
-  if (state === 'lapsed') {
-    lines.push('🔥 Streak: one session this week starts a new one.');
-  } else if (state === 'secured') {
-    lines.push(`🔥 Streak: ${plural(weeks, 'week')} in a row — this week is already in the bag.`);
-  } else {
-    lines.push(
-      `🔥 Streak: ${plural(weeks, 'week')} in a row — one session by Sunday makes it ${weeks + 1}.`,
-    );
-  }
+  lines.push(`🔥 Streak: ${streakMessage(h.streak)}`);
 
   if (h.thisWeek) {
     const w = h.thisWeek;

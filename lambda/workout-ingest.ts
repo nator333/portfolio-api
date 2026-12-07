@@ -31,6 +31,7 @@ import {
   type Highlights,
 } from './workout-highlights';
 import { writeCoachNote } from './workout-coach-note';
+import { messageHtml, reportHtml } from './workout-report-html';
 
 /**
  * Ingests a workout-history CSV emailed to the configured workout address.
@@ -453,7 +454,10 @@ async function deleteChunk(table: string, chunk: Record<string, string>[]): Prom
 
 interface Report {
   subject: string;
+  /** The plain-text part. */
   lines: string[];
+  /** The HTML part; built from `lines` as a simple message when absent. */
+  html?: string;
 }
 
 interface ReportInput {
@@ -511,14 +515,8 @@ function buildReport(input: ReportInput): Report {
 
   const { frequency: freq } = meta;
 
-  // What went well and what to do next, ahead of the full ledger below.
+  // The full ledger; the highlights go above it once it is built.
   const lines: string[] = [
-    opener,
-    '',
-    ...highlightLines(highlights),
-    '',
-    '──────── Details ────────',
-    '',
     `File: ${filename}`,
     `Weights as exported in ${SOURCE_WEIGHT_UNIT}; kilograms shown first.`,
     '',
@@ -599,7 +597,13 @@ function buildReport(input: ReportInput): Report {
     `Total volume ${mass(meta.totalVolumeKg, meta.totalVolume)} (a curiosity, not a training signal)`,
   );
 
-  return { subject: highlightSubject(highlights), lines };
+  const subject = highlightSubject(highlights);
+  return {
+    subject,
+    // What went well and what to do next, ahead of the ledger.
+    lines: [opener, '', ...highlightLines(highlights), '', '──────── Details ────────', '', ...lines],
+    html: reportHtml({ subject, opener, highlights, details: lines }),
+  };
 }
 
 async function sendReport(config: Config, report: Report): Promise<void> {
@@ -611,16 +615,15 @@ async function sendReport(config: Config, report: Report): Promise<void> {
       ReplyToAddresses: [config.adminEmail],
       Content: {
         Simple: {
-          Subject: { Data: report.subject },
+          // UTF-8 throughout: SES otherwise assumes 7-bit ASCII, and the
+          // report carries emoji, dashes and arrows.
+          Subject: { Data: report.subject, Charset: 'UTF-8' },
           Body: {
-            Text: { Data: text },
-            Html: { Data: `<pre style="font-family:ui-monospace,monospace;font-size:13px">${escapeHtml(text)}</pre>` },
+            Text: { Data: text, Charset: 'UTF-8' },
+            Html: { Data: report.html ?? messageHtml(report.subject, report.lines), Charset: 'UTF-8' },
           },
         },
       },
     }),
   );
 }
-
-const escapeHtml = (s: string): string =>
-  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
