@@ -147,3 +147,27 @@ test('ingest Lambda may read the plan table, for the report\'s weekly targets', 
   expect(readsPlan).toBe(true);
   expect(writesPlan).toBe(false);
 });
+
+test('ingest Lambda may invoke Bedrock for the report\'s coach note', () => {
+  const template = synthStack();
+
+  template.hasResourceProperties('AWS::Lambda::Function', {
+    Environment: {
+      Variables: Match.objectLike({
+        BEDROCK_REGION: 'us-west-2',
+        COACH_MODEL_ID: Match.stringLikeRegexp('^us\\.anthropic\\.'),
+      }),
+    },
+  });
+
+  const statements = Object.values(template.findResources('AWS::IAM::Policy')).flatMap(
+    (p) => p.Properties.PolicyDocument.Statement,
+  );
+  const invoke = statements.find((s: { Action?: string | string[] }) =>
+    (Array.isArray(s.Action) ? s.Action : [s.Action]).includes('bedrock:InvokeModel'),
+  );
+  expect(invoke).toBeDefined();
+  // Anthropic models only, never a blanket grant.
+  expect(JSON.stringify(invoke.Resource)).not.toContain('"*"');
+  expect(JSON.stringify(invoke.Resource)).toContain('anthropic');
+});

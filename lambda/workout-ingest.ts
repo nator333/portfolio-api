@@ -4,6 +4,7 @@ import { SESv2Client, SendEmailCommand } from '@aws-sdk/client-sesv2';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, BatchWriteCommand, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { simpleParser } from 'mailparser';
+import { AnthropicBedrock } from '@anthropic-ai/bedrock-sdk';
 import { parse as parseCsv } from 'csv-parse/sync';
 import {
   META_SK,
@@ -22,6 +23,14 @@ import {
   type TargetSetItem,
 } from './workout-plan-schema';
 import { targetReportLines, type ReportTargets } from './workout-target-report';
+import {
+  computeHighlights,
+  fallbackOpener,
+  highlightLines,
+  highlightSubject,
+  type Highlights,
+} from './workout-highlights';
+import { writeCoachNote } from './workout-coach-note';
 
 /**
  * Ingests a workout-history CSV emailed to the configured workout address.
@@ -30,8 +39,10 @@ import { targetReportLines, type ReportTargets } from './workout-target-report';
  * off that PUT, extracts the CSV attachment, normalizes every set, recomputes
  * all rollups from scratch (the CSV is the full history re-sent each time),
  * writes the raw sets and summaries to DynamoDB, and emails back an import
- * report judged against the plan's current weekly set targets. Everything here
- * runs in us-west-2 alongside the tables.
+ * report judged against the plan's current weekly set targets. The report opens
+ * with what went well and what to do next (workout-highlights.ts), led by a
+ * short AI-written note when Bedrock is configured (workout-coach-note.ts).
+ * Everything here runs in us-west-2 alongside the tables.
  */
 
 const s3 = new S3Client({});
@@ -51,7 +62,12 @@ interface Config {
   planTable: string;
   adminEmail: string;
   mailFrom: string;
+  /** Both set, or the coach note is skipped and the code-written opener used. */
+  bedrockRegion?: string;
+  coachModelId?: string;
 }
+
+let bedrock: AnthropicBedrock | undefined;
 
 function loadConfig(): Config {
   const setsTable = process.env.WORKOUT_SETS_TABLE_NAME;
@@ -64,7 +80,15 @@ function loadConfig(): Config {
       'Missing required env: WORKOUT_SETS_TABLE_NAME, WORKOUT_SUMMARY_TABLE_NAME, WORKOUT_PLAN_TABLE_NAME, ADMIN_EMAIL, MAIL_FROM',
     );
   }
-  return { setsTable, summaryTable, planTable, adminEmail, mailFrom };
+  return {
+    setsTable,
+    summaryTable,
+    planTable,
+    adminEmail,
+    mailFrom,
+    bedrockRegion: process.env.BEDROCK_REGION || undefined,
+    coachModelId: process.env.COACH_MODEL_ID || undefined,
+  };
 }
 
 export const handler = async (event: S3Event): Promise<void> => {
@@ -139,6 +163,16 @@ async function processObject(bucket: string, key: string, config: Config): Promi
   await writeSummaries(config.summaryTable, summaries, csv.filename);
 
   const newDays = summaries.days.map((d) => d.sk).filter((sk) => !priorDays.has(sk));
+  const asOf = new Date();
+  const highlights = computeHighlights({
+    summaries,
+    sets,
+    newDays,
+    firstImport: priorTotalSets === null,
+    targets,
+    asOf,
+  });
+  const opener = (await coachNote(config, highlights)) ?? fallbackOpener(highlights);
   await sendReport(config, buildReport({
     summaries,
     sets,
@@ -148,12 +182,20 @@ async function processObject(bucket: string, key: string, config: Config): Promi
     priorTotalSets,
     filename: csv.filename,
     targets,
-    asOf: new Date(),
+    asOf,
+    highlights,
+    opener,
   }));
 
   console.log(
     `Imported ${sets.length} sets over ${summaries.meta.workoutDays} days from ${csv.filename} (${skipped} skipped, ${excludedCardio} cardio excluded, ${newDays.length} new days)`,
   );
+}
+
+async function coachNote(config: Config, highlights: Highlights): Promise<string | null> {
+  if (!config.bedrockRegion || !config.coachModelId) return null;
+  bedrock ??= new AnthropicBedrock({ awsRegion: config.bedrockRegion });
+  return writeCoachNote(bedrock, config.coachModelId, highlights);
 }
 
 const failed = (verdict: unknown): boolean =>
@@ -236,7 +278,13 @@ async function loadReportTargets(planTable: string): Promise<ReportTargets | nul
     ]);
     if (!menu) return null;
     const targets = targetSet?.weeklySetTargets ?? menu.weeklySetTargets ?? [];
-    return targets.length ? { targets, sessionsPerWeek: menu.sessionsPerWeek } : null;
+    return targets.length
+      ? {
+          targets,
+          sessionsPerWeek: menu.sessionsPerWeek,
+          menu: { sessions: menu.sessions, rotation: menu.rotation, bonusSessions: menu.bonusSessions },
+        }
+      : null;
   } catch (err) {
     console.warn('Could not load weekly set targets; reporting without them', err);
     return null;
@@ -419,6 +467,9 @@ interface ReportInput {
   /** Null when no plan targets are published; the report then falls back to the generic guide. */
   targets: ReportTargets | null;
   asOf: Date;
+  highlights: Highlights;
+  /** The first line: the AI coach note, or the code-written fallback. */
+  opener: string;
 }
 
 const num = (n: number): string => Math.round(n).toLocaleString('en-US');
@@ -435,7 +486,8 @@ const WEEKS_WINDOW = 12;
 const TOP_LIFTS = 6;
 
 function buildReport(input: ReportInput): Report {
-  const { summaries, skipped, excludedCardio, newDays, priorTotalSets, filename, targets, asOf } = input;
+  const { summaries, skipped, excludedCardio, newDays, priorTotalSets, filename, targets, asOf, highlights, opener } =
+    input;
   const { meta } = summaries;
   const newSets = priorTotalSets === null ? null : meta.totalSets - priorTotalSets;
 
@@ -459,7 +511,14 @@ function buildReport(input: ReportInput): Report {
 
   const { frequency: freq } = meta;
 
+  // What went well and what to do next, ahead of the full ledger below.
   const lines: string[] = [
+    opener,
+    '',
+    ...highlightLines(highlights),
+    '',
+    '──────── Details ────────',
+    '',
     `File: ${filename}`,
     `Weights as exported in ${SOURCE_WEIGHT_UNIT}; kilograms shown first.`,
     '',
@@ -481,12 +540,9 @@ function buildReport(input: ReportInput): Report {
   // Sets per muscle per week is the metric training guidance is expressed in
   // (~10-20 hard sets per muscle per week), unlike total mass lifted.
   const recentWeeks = summaries.weeks.slice(-WEEKS_WINDOW);
-  let underCount = 0;
   if (targets) {
     const days = summaries.days.map((d) => ({ date: d.sk, muscles: d.muscles }));
-    const report = targetReportLines(targets, days, recentWeeks, asOf);
-    lines.push(...report.lines);
-    underCount = report.underCount;
+    lines.push(...targetReportLines(targets, days, recentWeeks, asOf).lines);
   } else if (recentWeeks.length) {
     const perMuscle = new Map<string, number>();
     for (const w of recentWeeks) {
@@ -543,10 +599,7 @@ function buildReport(input: ReportInput): Report {
     `Total volume ${mass(meta.totalVolumeKg, meta.totalVolume)} (a curiosity, not a training signal)`,
   );
 
-  const subject = `Workout import: ${num(meta.totalSets)} sets, ${freq.sessionsPerWeek}/week${
-    newDays.length ? `, +${newDays.length} new day${newDays.length === 1 ? '' : 's'}` : ''
-  }${underCount ? `, ${underCount} under target` : ''}`;
-  return { subject, lines };
+  return { subject: highlightSubject(highlights), lines };
 }
 
 async function sendReport(config: Config, report: Report): Promise<void> {

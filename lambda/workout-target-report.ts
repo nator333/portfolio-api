@@ -1,5 +1,5 @@
 import type { MuscleGroup } from './workout-muscles';
-import type { WeeklySetTarget } from './workout-plan-schema';
+import type { PlanVersion, WeeklySetTarget } from './workout-plan-schema';
 import type { WeekSummary } from './workout-schema';
 import {
   DEFAULT_WINDOW_DAYS,
@@ -8,7 +8,9 @@ import {
   windowBounds,
   type DayTally,
   type MuscleVolumeRow,
+  type MuscleVolumeStatus,
   type VolumeStatus,
+  type WindowBounds,
 } from './muscle-volume-status';
 
 /**
@@ -28,6 +30,11 @@ import {
 export interface ReportTargets {
   readonly targets: readonly WeeklySetTarget[];
   readonly sessionsPerWeek: number;
+  /**
+   * The menu's sessions, for naming the session to run next. Absent when only
+   * the targets could be read; the report then simply leaves that line out.
+   */
+  readonly menu?: Pick<PlanVersion, 'sessions' | 'rotation' | 'bonusSessions'>;
 }
 
 const STATUS_LABEL: Record<VolumeStatus, string> = {
@@ -47,7 +54,7 @@ const oneDecimal = (n: number): string => n.toFixed(1);
  * judged on the combined count, so printing it twice would repeat one verdict
  * under two names.
  */
-function targetRows(rows: readonly MuscleVolumeRow[]): MuscleVolumeRow[] {
+export function targetRows(rows: readonly MuscleVolumeRow[]): MuscleVolumeRow[] {
   const seen = new Set<MuscleGroup>();
   const out: MuscleVolumeRow[] = [];
   for (const row of rows) {
@@ -59,7 +66,7 @@ function targetRows(rows: readonly MuscleVolumeRow[]): MuscleVolumeRow[] {
   return out;
 }
 
-const rowName = (row: MuscleVolumeRow): string =>
+export const rowName = (row: MuscleVolumeRow): string =>
   [row.muscle, ...row.sharedWith].join(' + ');
 
 function targetLine(row: MuscleVolumeRow, sets: string): string {
@@ -68,6 +75,28 @@ function targetLine(row: MuscleVolumeRow, sets: string): string {
       ? `, maintenance ${row.maintenance}`
       : '';
   return `${rowName(row)}: ${sets} (target ${rangeText(row.target.min, row.target.max)}${maintenance}) — ${STATUS_LABEL[row.status]}`;
+}
+
+/** The trailing seven days, ending on `asOf`, judged against the plan's targets. */
+export interface SevenDayStatus {
+  readonly bounds: WindowBounds;
+  readonly inWindow: readonly DayTally[];
+  readonly week: MuscleVolumeStatus;
+}
+
+export function lastSevenDays(
+  plan: ReportTargets,
+  days: readonly DayTally[],
+  asOf: Date,
+): SevenDayStatus {
+  const bounds = windowBounds(asOf, DEFAULT_WINDOW_DAYS);
+  const inWindow = days.filter((d) => d.date >= bounds.from && d.date <= bounds.to);
+  const week = muscleVolumeStatus(plan.targets, rollUpSets(inWindow), {
+    days: bounds.days,
+    sessions: inWindow.length,
+    sessionsPerWeek: plan.sessionsPerWeek,
+  });
+  return { bounds, inWindow, week };
 }
 
 export interface TargetReport {
@@ -91,13 +120,7 @@ export function targetReportLines(
   recentWeeks: readonly WeekSummary[],
   asOf: Date,
 ): TargetReport {
-  const bounds = windowBounds(asOf, DEFAULT_WINDOW_DAYS);
-  const inWindow = days.filter((d) => d.date >= bounds.from && d.date <= bounds.to);
-  const week = muscleVolumeStatus(plan.targets, rollUpSets(inWindow), {
-    days: bounds.days,
-    sessions: inWindow.length,
-    sessionsPerWeek: plan.sessionsPerWeek,
-  });
+  const { bounds, inWindow, week } = lastSevenDays(plan, days, asOf);
 
   const weekRows = targetRows(week.muscles);
   const underCount = weekRows.filter((r) => r.status === 'under').length;

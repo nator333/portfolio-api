@@ -11,6 +11,14 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import * as path from 'path';
 import { SETS_BY_EXERCISE_INDEX, workoutSetsTableName, workoutSummaryTableName } from '../lambda/workout-schema';
 import { workoutPlanTableName } from '../lambda/workout-plan-schema';
+import { CHAT_MODEL_ID } from './portfolio-api-stack';
+
+/**
+ * Model for the import email's one-line coach note. Haiku, as for the site
+ * chat: it is a sentence or two per import, so the cost barely registers
+ * against the Bedrock budget.
+ */
+const COACH_MODEL_ID = CHAT_MODEL_ID;
 
 /** Prefix SES writes inbound mail under, so the bucket stays tidy and the event filter is scoped. */
 const INBOX_PREFIX = 'inbox/';
@@ -139,6 +147,10 @@ export class WorkoutIngestStack extends cdk.Stack {
         WORKOUT_PLAN_TABLE_NAME: planTable.tableName,
         ADMIN_EMAIL: props.adminEmail,
         MAIL_FROM: props.recipient,
+        // The coach note at the top of the report. This stack already runs in
+        // us-west-2, where the inference profile lives.
+        BEDROCK_REGION: this.region,
+        COACH_MODEL_ID,
       },
     });
 
@@ -159,6 +171,18 @@ export class WorkoutIngestStack extends cdk.Stack {
       new iam.PolicyStatement({
         actions: ['ses:SendEmail'],
         resources: ['*'],
+      }),
+    );
+
+    // Same grant as the chat Lambdas: the "us." inference profile in this
+    // region, plus the foundation models in every region it can route to.
+    ingestFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['bedrock:InvokeModel'],
+        resources: [
+          `arn:aws:bedrock:${this.region}:${this.account}:inference-profile/us.anthropic.*`,
+          'arn:aws:bedrock:*::foundation-model/anthropic.*',
+        ],
       }),
     );
 
