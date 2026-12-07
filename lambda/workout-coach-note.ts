@@ -48,8 +48,13 @@ function numbersIn(text: string): string[] {
   return [...digits, ...words];
 }
 
-/** The facts the model may draw on — the highlights, minus nothing, as JSON. */
-export const coachFacts = (h: Highlights): string => JSON.stringify(h);
+/**
+ * The facts the model may draw on, as JSON: the highlights, less the per-target
+ * rows the HTML draws as bars. Those add a dozen numbers the note has no need
+ * for, and every number here is one the check below lets through.
+ */
+export const coachFacts = (h: Highlights): string =>
+  JSON.stringify({ ...h, targets: h.targets && { ...h.targets, rows: undefined } });
 
 /**
  * Cleans the model's reply, or rejects it (null). Rejected when it is empty,

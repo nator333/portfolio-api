@@ -7,7 +7,7 @@ const H: Highlights = {
   milestone: null,
   streak: { weeks: 9, state: 'at_stake' },
   thisWeek: null,
-  targets: { toGo: [{ name: 'Chest', sets: 2 }], met: 4, total: 5 },
+  targets: { toGo: [{ name: 'Chest', sets: 2 }], met: 4, total: 5, rows: [{ name: 'Chest', sets: 6, min: 8, max: 10 }] },
   nextSession: null,
 };
 const FACTS = coachFacts(H);

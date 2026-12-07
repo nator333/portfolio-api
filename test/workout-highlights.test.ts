@@ -123,6 +123,10 @@ describe('computeHighlights', () => {
       ],
       met: 0,
       total: 2,
+      rows: [
+        { name: 'Chest', sets: 3, min: 8, max: 10 },
+        { name: 'Quads', sets: 3, min: 6, max: 9 },
+      ],
     });
     expect(h.nextSession).toEqual({ name: 'Upper', focus: ['Chest'] });
   });
@@ -153,7 +157,7 @@ const BASE: Highlights = {
   milestone: null,
   streak: { weeks: 9, state: 'at_stake' },
   thisWeek: { sessions: 3, sets: 54, usualSessions: 2.8, usualSets: 49 },
-  targets: { toGo: [{ name: 'Chest', sets: 2 }], met: 4, total: 5 },
+  targets: { toGo: [{ name: 'Chest', sets: 2 }], met: 4, total: 5, rows: [] },
   nextSession: { name: 'Upper A', focus: ['Chest'] },
 };
 
@@ -182,7 +186,7 @@ describe('highlight text', () => {
     const h: Highlights = {
       ...BASE,
       streak: { weeks: 0, state: 'lapsed' },
-      targets: { toGo: [], met: 5, total: 5 },
+      targets: { toGo: [], met: 5, total: 5, rows: [] },
       nextSession: null,
     };
     const lines = highlightLines(h);
