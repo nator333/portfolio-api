@@ -72,7 +72,7 @@ const BEDROCK_REGION = 'us-west-2';
  * "us." cross-region inference profile: newer Anthropic models reject
  * on-demand invocation of the bare model ID.
  */
-const CHAT_MODEL_ID = 'us.anthropic.claude-haiku-4-5-20251001-v1:0';
+export const CHAT_MODEL_ID = 'us.anthropic.claude-haiku-4-5-20251001-v1:0';
 /**
  * Sonnet-class profile for the admin edit agent — writing quality matters there,
  * and the endpoint is Cognito-gated single-user, so the higher per-token price
