@@ -95,7 +95,7 @@ describe('coachFacts', () => {
       total: 12,
       rows: [],
     },
-    nextSession: { name: 'Upper B', focus: ['Chest'] },
+    nextSession: { name: 'Upper B', focus: ['Chest'], rest: false },
   };
   const facts = coachFacts(AT_STAKE);
 

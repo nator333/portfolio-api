@@ -62,7 +62,7 @@ function slot(muscle: MuscleGroup) {
   return { order: 1, options: ['x'], muscle, sets: { min: 3, max: 3 }, reps: { min: 5, max: 8 }, rpe: null, notes: '' };
 }
 
-function highlightsFor(sets: WorkoutSet[], newDays: string[], opts: { firstImport?: boolean; targets?: ReportTargets | null } = {}) {
+function highlightsFor(sets: WorkoutSet[], newDays: string[], opts: { firstImport?: boolean; targets?: ReportTargets | null; today?: string } = {}) {
   return computeHighlights({
     summaries: summarize(sets),
     sets,
@@ -70,6 +70,7 @@ function highlightsFor(sets: WorkoutSet[], newDays: string[], opts: { firstImpor
     firstImport: opts.firstImport ?? false,
     targets: opts.targets === undefined ? TARGETS : opts.targets,
     asOf: AS_OF,
+    today: opts.today ?? '2026-12-09',
   });
 }
 
@@ -128,7 +129,64 @@ describe('computeHighlights', () => {
         { name: 'Quads', sets: 3, min: 6, max: 9 },
       ],
     });
-    expect(h.nextSession).toEqual({ name: 'Upper', focus: ['Chest'] });
+    expect(h.nextSession).toEqual({ name: 'Upper', focus: ['Chest'], rest: false });
+  });
+
+  it('does not send you to an upper day straight after one (the Upper B bug)', () => {
+    // Everything is behind, and Upper trains more distinct muscles than Lower,
+    // so a volume-only ranking picks Upper again. Chest and Lats were trained
+    // today and need two days; Quads were last trained six days ago.
+    const plan: ReportTargets = {
+      ...TARGETS,
+      targets: [
+        { muscles: ['Chest'], sets: { min: 14, max: 16 }, bonusWeekSets: null },
+        { muscles: ['Lats'], sets: { min: 10, max: 16 }, bonusWeekSets: null },
+        { muscles: ['Quads'], sets: { min: 10, max: 16 }, bonusWeekSets: null },
+      ],
+      menu: {
+        rotation: ['upper', 'lower'],
+        bonusSessions: [],
+        sessions: [
+          { id: 'upper', name: 'Upper', notes: '', exercises: [slot('Chest'), slot('Lats')] },
+          { id: 'lower', name: 'Lower', notes: '', exercises: [slot('Quads')] },
+        ],
+      },
+    };
+    const sets = [
+      ...history(),
+      ...lift('2026-12-09', 'Bench Press', 'Chest', 200, 5),
+      ...lift('2026-12-09', 'Lat Pulldown', 'Lats', 150, 10),
+    ];
+    expect(highlightsFor(sets, ['2026-12-09'], { targets: plan }).nextSession).toEqual({
+      name: 'Lower',
+      focus: ['Quads'],
+      rest: false,
+    });
+  });
+
+  it('suggests rest when every session would land on muscles still recovering', () => {
+    const sets = [
+      ...history(),
+      ...lift('2026-12-09', 'Bench Press', 'Chest', 200, 5),
+      ...lift('2026-12-09', 'Squat', 'Quads', 250, 5),
+    ];
+    const next = highlightsFor(sets, ['2026-12-09']).nextSession;
+    expect(next?.rest).toBe(true);
+    expect(next?.focus).toEqual([]);
+  });
+
+  it('judges recovery from the owner\'s local day, not the UTC one', () => {
+    // Chest on the 8th, quads on the 9th. Only "today" differs between the two
+    // calls: on the 8th chest was trained today (and the 9th has not happened),
+    // so Lower; on the 10th chest has had its two days and quads have not.
+    const sets = [
+      ...history(),
+      ...lift('2026-12-08', 'Bench Press', 'Chest', 200, 5),
+      ...lift('2026-12-09', 'Squat', 'Quads', 250, 5),
+    ];
+    const days = ['2026-12-08', '2026-12-09'];
+    expect(highlightsFor(sets, days, { today: '2026-12-08' }).nextSession?.name).toBe('Lower');
+    expect(highlightsFor(sets, days, { today: '2026-12-10' }).nextSession?.name).toBe('Upper');
   });
 
   it('suggests no session when every target is met', () => {
@@ -158,10 +216,15 @@ const BASE: Highlights = {
   streak: { weeks: 9, state: 'at_stake' },
   thisWeek: { sessions: 3, sets: 54, usualSessions: 2.8, usualSets: 49 },
   targets: { toGo: [{ name: 'Chest', sets: 2 }], met: 4, total: 5, rows: [] },
-  nextSession: { name: 'Upper A', focus: ['Chest'] },
+  nextSession: { name: 'Upper A', focus: ['Chest'], rest: false },
 };
 
 describe('highlight text', () => {
+  it('turns a rest suggestion into a rest line that still names the fallback session', () => {
+    const lines = highlightLines({ ...BASE, nextSession: { name: 'Lower A', focus: [], rest: true } });
+    expect(lines).toContain('😴 Rest day next — everything is still recovering. Training anyway? Lower A.');
+  });
+
   it('leads with the streak, the week, what is left and the next session', () => {
     expect(highlightLines(BASE)).toEqual([
       '🔥 Streak: 9 weeks in a row — one session by Sunday makes it 10.',

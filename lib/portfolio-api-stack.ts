@@ -105,7 +105,7 @@ const GOOGLE_HEALTH_SECRET_NAME = 'google-health-oauth';
  * of this zone): get_readiness judges "today", and a Lambda's clock is UTC,
  * which in Eastern time is already tomorrow from 19:00 or 20:00 local.
  */
-const HEALTH_TIME_ZONE = 'America/Toronto';
+export const HEALTH_TIME_ZONE = 'America/Toronto';
 /** The same zone, for EventBridge Scheduler. Keep in step with HEALTH_TIME_ZONE. */
 const HEALTH_SCHEDULE_TIME_ZONE = cdk.TimeZone.AMERICA_TORONTO;
 

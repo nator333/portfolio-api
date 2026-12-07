@@ -16,7 +16,7 @@ const H: Highlights = {
       { name: 'Hamstrings + Glutes', sets: 12, min: 9, max: 11 },
     ],
   },
-  nextSession: { name: 'Upper A', focus: ['Chest'] },
+  nextSession: { name: 'Upper A', focus: ['Chest'], rest: false },
 };
 
 const html = reportHtml({

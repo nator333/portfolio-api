@@ -11,7 +11,7 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import * as path from 'path';
 import { SETS_BY_EXERCISE_INDEX, workoutSetsTableName, workoutSummaryTableName } from '../lambda/workout-schema';
 import { workoutPlanTableName } from '../lambda/workout-plan-schema';
-import { CHAT_MODEL_ID } from './portfolio-api-stack';
+import { CHAT_MODEL_ID, HEALTH_TIME_ZONE } from './portfolio-api-stack';
 
 /**
  * Model for the import email's one-line coach note. Haiku, as for the site
@@ -151,6 +151,9 @@ export class WorkoutIngestStack extends cdk.Stack {
         // us-west-2, where the inference profile lives.
         BEDROCK_REGION: this.region,
         COACH_MODEL_ID,
+        // The owner's zone, so "today" for recovery and the streak is the
+        // owner's day, as it is for the training-recommendation tool.
+        HEALTH_TIME_ZONE,
       },
     });
 
