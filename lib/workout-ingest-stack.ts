@@ -154,6 +154,13 @@ export class WorkoutIngestStack extends cdk.Stack {
         // The owner's zone, so "today" for recovery and the streak is the
         // owner's day, as it is for the training-recommendation tool.
         HEALTH_TIME_ZONE,
+        // After writing the sets, delete stored sets the file no longer has, on
+        // the file's dates within the lookback window (see
+        // lambda/workout-set-prune.ts). "dry-run" only reports them in the
+        // import email; "off" skips the check. "all" checks every date in the file.
+        SET_PRUNE_MODE: 'apply',
+        SET_PRUNE_LOOKBACK_DAYS: '60',
+        SET_PRUNE_MAX_DELETES: '50',
       },
     });
 

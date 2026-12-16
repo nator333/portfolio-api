@@ -197,15 +197,26 @@ export function parseWorkoutRows(records: readonly unknown[]): {
   sets: WorkoutSet[];
   skipped: number;
   excludedCardio: number;
+  /**
+   * Dates of rows that failed validation, where the date itself was readable.
+   * The stale-set prune leaves these dates alone: a set whose row merely failed
+   * to parse this time is not a set that was deleted in the app.
+   */
+  skippedDates: Set<string>;
 } {
   const sets: WorkoutSet[] = [];
   let skipped = 0;
   let excludedCardio = 0;
+  const skippedDates = new Set<string>();
 
   for (const record of records) {
     const parsed = csvRecordSchema.safeParse(record);
     if (!parsed.success) {
       skipped += 1;
+      const rawDate = (record as Record<string, unknown> | null)?.Date;
+      if (typeof rawDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawDate.trim())) {
+        skippedDates.add(rawDate.trim());
+      }
       continue;
     }
     const r = parsed.data;
@@ -236,7 +247,7 @@ export function parseWorkoutRows(records: readonly unknown[]): {
     });
   }
 
-  return { sets, skipped, excludedCardio };
+  return { sets, skipped, excludedCardio, skippedDates };
 }
 
 /** A set plus the sort key it is stored under, within its date partition. */

@@ -33,6 +33,17 @@ import {
 import { writeCoachNote } from './workout-coach-note';
 import { messageHtml, reportHtml } from './workout-report-html';
 import { isValidTimeZone, localDate } from './readiness';
+import {
+  pruneOptionsFromEnv,
+  pruneReportLines,
+  pruneStaleSets,
+  pruneSummary,
+  staleSetLines,
+  type PruneOptions,
+  type PruneResult,
+  type SetStore,
+  type StoredItem,
+} from './workout-set-prune';
 
 /**
  * Ingests a workout-history CSV emailed to the configured workout address.
@@ -69,6 +80,8 @@ interface Config {
   coachModelId?: string;
   /** The owner's zone, for "today" in recovery and the streak; UTC if unset. */
   timeZone: string;
+  /** Stale-set cleanup: SET_PRUNE_MODE, SET_PRUNE_LOOKBACK_DAYS, SET_PRUNE_MAX_DELETES. */
+  prune: PruneOptions;
 }
 
 let bedrock: AnthropicBedrock | undefined;
@@ -96,6 +109,7 @@ function loadConfig(): Config {
       process.env.HEALTH_TIME_ZONE && isValidTimeZone(process.env.HEALTH_TIME_ZONE)
         ? process.env.HEALTH_TIME_ZONE
         : 'UTC',
+    prune: pruneOptionsFromEnv(process.env),
   };
 }
 
@@ -146,7 +160,7 @@ async function processObject(bucket: string, key: string, config: Config): Promi
     bom: true,
   }) as Record<string, string>[];
 
-  const { sets, skipped, excludedCardio } = parseWorkoutRows(records);
+  const { sets, skipped, excludedCardio, skippedDates } = parseWorkoutRows(records);
   if (sets.length === 0) {
     await sendReport(config, {
       subject: 'Workout import failed: no valid rows',
@@ -168,6 +182,9 @@ async function processObject(bucket: string, key: string, config: Config): Promi
   const summaries = summarize(sets);
 
   await writeSets(config.setsTable, sets);
+  // Only once every new set is in place: a failed write throws above and
+  // nothing is pruned.
+  const prune = await pruneSets(config, sets, skippedDates);
   await writeSummaries(config.summaryTable, summaries, csv.filename);
 
   const newDays = summaries.days.map((d) => d.sk).filter((sk) => !priorDays.has(sk));
@@ -194,11 +211,64 @@ async function processObject(bucket: string, key: string, config: Config): Promi
     asOf,
     highlights,
     opener,
+    prune,
   }));
 
   console.log(
     `Imported ${sets.length} sets over ${summaries.meta.workoutDays} days from ${csv.filename} (${skipped} skipped, ${excludedCardio} cardio excluded, ${newDays.length} new days)`,
   );
+}
+
+/**
+ * Runs the stale-set prune and logs what it found or deleted. A failure here
+ * costs the cleanup, not the import: the sets are already written, so it is
+ * logged and reported rather than thrown.
+ */
+async function pruneSets(
+  config: Config,
+  sets: readonly WorkoutSet[],
+  skippedDates: ReadonlySet<string>,
+): Promise<PruneResult | Error> {
+  try {
+    const result = await pruneStaleSets(dynamoSetStore(config.setsTable), sets, config.prune, skippedDates);
+    console.log(pruneSummary(result));
+    if (result.stale.length) {
+      const verb = result.status === 'deleted' ? 'Deleted' : 'Stale, not deleted';
+      console.log(`${verb}:\n${staleSetLines(result.stale, Infinity).join('\n')}`);
+    }
+    return result;
+  } catch (err) {
+    console.error('Stale-set cleanup failed; imported sets are unaffected', err);
+    return err instanceof Error ? err : new Error(String(err));
+  }
+}
+
+function dynamoSetStore(setsTable: string): SetStore {
+  return {
+    async queryDate(date) {
+      const items: StoredItem[] = [];
+      let lastKey: Record<string, unknown> | undefined;
+      do {
+        const page = await ddb.send(
+          new QueryCommand({
+            TableName: setsTable,
+            KeyConditionExpression: '#d = :date',
+            ExpressionAttributeNames: { '#d': 'date', '#e': 'exercise' },
+            ExpressionAttributeValues: { ':date': date },
+            // Just what identifies a set and what the report lists.
+            ProjectionExpression: 'sk, #e, setNo, weight, reps',
+            ExclusiveStartKey: lastKey,
+          }),
+        );
+        for (const item of page.Items ?? []) {
+          if (typeof item.sk === 'string') items.push(item as StoredItem);
+        }
+        lastKey = page.LastEvaluatedKey;
+      } while (lastKey);
+      return items;
+    },
+    deleteSets: (keys) => batchDelete(setsTable, keys),
+  };
 }
 
 async function coachNote(config: Config, highlights: Highlights): Promise<string | null> {
@@ -433,7 +503,7 @@ async function writeChunk(table: string, chunk: Record<string, unknown>[]): Prom
   }
 }
 
-/** Mirror of batchWrite for removals, used to prune summary rows the rebuild dropped. */
+/** Mirror of batchWrite for removals: summary rows the rebuild dropped, and stale sets. */
 async function batchDelete(table: string, keys: readonly Record<string, string>[]): Promise<void> {
   const chunks: Record<string, string>[][] = [];
   for (let i = 0; i < keys.length; i += DDB_BATCH_LIMIT) {
@@ -482,6 +552,8 @@ interface ReportInput {
   highlights: Highlights;
   /** The first line: the AI coach note, or the code-written fallback. */
   opener: string;
+  /** What the stale-set cleanup did, or the error that stopped it. */
+  prune: PruneResult | Error;
 }
 
 const num = (n: number): string => Math.round(n).toLocaleString('en-US');
@@ -498,7 +570,7 @@ const WEEKS_WINDOW = 12;
 const TOP_LIFTS = 6;
 
 function buildReport(input: ReportInput): Report {
-  const { summaries, skipped, excludedCardio, newDays, priorTotalSets, filename, targets, asOf, highlights, opener } =
+  const { summaries, skipped, excludedCardio, newDays, priorTotalSets, filename, targets, asOf, highlights, opener, prune } =
     input;
   const { meta } = summaries;
   const newSets = priorTotalSets === null ? null : meta.totalSets - priorTotalSets;
@@ -603,6 +675,12 @@ function buildReport(input: ReportInput): Report {
     '— Lifetime —',
     `${meta.firstDate} → ${meta.lastDate} · ${num(meta.workoutDays)} days · ${num(meta.totalSets)} sets · ${num(meta.exerciseCount)} exercises`,
     `Total volume ${mass(meta.totalVolumeKg, meta.totalVolume)} (a curiosity, not a training signal)`,
+  );
+
+  lines.push(
+    ...(prune instanceof Error
+      ? ['', '— Stale sets —', `Cleanup failed, nothing deleted by it: ${prune.message}`]
+      : pruneReportLines(prune)),
   );
 
   const subject = highlightSubject(highlights);
